@@ -1,0 +1,67 @@
+{
+  "slug": "xaetha",
+  "title": "Xaetha",
+  "tagline": "Puts any HTTP API behind an x402 gateway so agents pay USDC per call before the request reaches your code, with signed receipts and idempotent retries",
+  "description": "Xaetha is the acceptance layer for agent traffic: each provider workspace gets an isolated CDP server wallet on Base Sepolia, and the gateway returns HTTP 402 until USDC settles on-chain, then forwards the request with a shared-secret header so hardened routes only serve paid calls. Every charge is signed, paid retries replay idempotently instead of double-settling, and providers watch revenue, intents, and payouts from a live dashboard. The bundled xaetha-monetize skill scans a repo's endpoints, lets the builder pick and price them, registers them with the gateway, and hardens the routes automatically.",
+  "status": "private beta",
+  "topic": "commerce",
+  "topics": ["commerce", "payments", "x402", "agents", "skills"],
+  "builder": {
+    "name": "Rami Djebari",
+    "url": "https://xaetha.com"
+  },
+  "links": {
+    "repo": "https://github.com/Virtual-Protocol/acp-cli-demos/tree/main/showcase/xaetha",
+    "demo": "https://xaetha.com",
+    "share": "https://xaetha.com",
+    "feedback": "https://github.com/Virtual-Protocol/acp-cli-demos/issues/new?title=Feedback%3A%20Xaetha&body=Which%20feedback%20prompt%20fits%3F%0A%0A-%20I%20want%20to%20put%20my%20API%20behind%20the%20gateway%0A-%20Needs%20clearer%20docs%0A-%20I%20want%20mainnet%20support%0A-%20I%20want%20to%20reuse%20the%20skill%0A%0ANotes%3A%0A"
+  },
+  "primitives": ["wallet", "token"],
+  "visual": {
+    "kind": "dashboard screenshot",
+    "eyebrow": "x402 gateway",
+    "title": "get paid by agents",
+    "posterUrl": "https://raw.githubusercontent.com/Virtual-Protocol/acp-cli-demos/main/showcase/xaetha/assets/poster.jpg"
+  },
+  "skills": [
+    {
+      "name": "xaetha-monetize",
+      "href": "https://github.com/Virtual-Protocol/acp-cli-demos/tree/main/showcase/xaetha/skills/xaetha-monetize",
+      "sourcePath": "showcase/xaetha/skills/xaetha-monetize",
+      "summary": "Scans a repo's HTTP API endpoints, lets the builder choose and price which to sell, registers them with the Xaetha gateway, and hardens the routes so only paid calls forwarded by the gateway succeed. Ships a zero-dependency endpoint scanner and a live end-to-end verifier that makes a real testnet paid call.",
+      "install": "cp -R showcase/xaetha/skills/xaetha-monetize ~/.claude/skills/"
+    }
+  ],
+  "artifacts": [
+    {
+      "label": "Live product page",
+      "href": "https://xaetha.com",
+      "kind": "proof"
+    },
+    {
+      "label": "Provider dashboard — revenue and settled calls",
+      "href": "https://raw.githubusercontent.com/Virtual-Protocol/acp-cli-demos/main/showcase/xaetha/assets/01-overview.jpg",
+      "kind": "proof"
+    },
+    {
+      "label": "Endpoint registration and pricing",
+      "href": "https://raw.githubusercontent.com/Virtual-Protocol/acp-cli-demos/main/showcase/xaetha/assets/02-endpoints.jpg",
+      "kind": "proof"
+    },
+    {
+      "label": "Payment intents with idempotent replay",
+      "href": "https://raw.githubusercontent.com/Virtual-Protocol/acp-cli-demos/main/showcase/xaetha/assets/06-intents.jpg",
+      "kind": "proof"
+    },
+    {
+      "label": "Skill source",
+      "href": "https://github.com/Virtual-Protocol/acp-cli-demos/tree/main/showcase/xaetha/skills/xaetha-monetize",
+      "kind": "skill"
+    }
+  ],
+  "feedbackPrompts": [
+    "Would you put one of your APIs behind the gateway during the private beta?",
+    "What would the xaetha-monetize skill need to support your framework?",
+    "Which matters more next: mainnet settlement or payer-side spend caps?"
+  ]
+}
