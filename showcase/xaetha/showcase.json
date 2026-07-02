@@ -28,7 +28,7 @@
       "name": "xaetha-monetize",
       "href": "https://github.com/Virtual-Protocol/acp-cli-demos/tree/main/showcase/xaetha/skills/xaetha-monetize",
       "sourcePath": "showcase/xaetha/skills/xaetha-monetize",
-      "summary": "Scans a repo's HTTP API endpoints, lets the builder choose and price which to sell, registers them with the Xaetha gateway, and hardens the routes so only paid calls forwarded by the gateway succeed. Ships a zero-dependency endpoint scanner and a live end-to-end verifier that makes a real testnet paid call.",
+      "summary": "Scans a repo's HTTP API endpoints (Next.js, Express, Fastify, Hono), lets the builder choose and price which to sell, registers them with the Xaetha gateway, and hardens the routes so only paid calls forwarded by the gateway succeed. Handles re-run drift checks, pausing, and full rollback, and ships a zero-dependency endpoint scanner plus a live end-to-end verifier that makes a real testnet paid call.",
       "install": "cp -R showcase/xaetha/skills/xaetha-monetize ~/.claude/skills/"
     }
   ],

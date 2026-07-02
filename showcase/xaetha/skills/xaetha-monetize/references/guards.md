@@ -138,6 +138,47 @@ fastify.post("/v1/sentiment", { preHandler: xaethaGuard }, sentimentHandler);
 
 ---
 
+## Hono — `src/middleware/xaetha-guard.ts`
+
+```ts
+import { createMiddleware } from "hono/factory";
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return mismatch === 0;
+}
+
+/** Hono middleware: only allow calls forwarded by the Xaetha gateway. */
+export const xaethaGuard = createMiddleware(async (c, next) => {
+  const expected = process.env.XAETHA_GATEWAY_SECRET;
+  if (!expected) {
+    return c.json({ error: "XAETHA_GATEWAY_SECRET not configured" }, 500);
+  }
+  const provided = c.req.header("x-xaetha-forwarded-secret") ?? "";
+  if (!constantTimeEqual(provided, expected)) {
+    return c.json({ error: "Payment required via Xaetha" }, 403);
+  }
+  await next();
+});
+```
+
+Apply it per route:
+
+```ts
+import { xaethaGuard } from "./middleware/xaetha-guard";
+
+app.post("/v1/sentiment", xaethaGuard, sentimentHandler);
+```
+
+> **Cloudflare Workers / Deno:** `process.env` is not populated there. Use Hono's
+> env adapter instead: `import { env } from "hono/adapter"` and read
+> `env<{ XAETHA_GATEWAY_SECRET: string }>(c).XAETHA_GATEWAY_SECRET` inside the
+> middleware (which then needs `c` at read time — keep the fail-closed 500 branch).
+
+---
+
 ## Verifying the guard
 
 Once the guard is deployed, you can see it working by observing two responses — this is

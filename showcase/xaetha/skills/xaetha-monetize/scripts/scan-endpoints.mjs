@@ -1,12 +1,20 @@
 #!/usr/bin/env node
 // Zero-dependency HTTP endpoint scanner for the /xaetha-monetize skill.
-// Detects Next.js (app router + pages/api) and Express/Fastify routes using only
-// Node built-ins, so it runs in any customer repo without an install step.
+// Detects Next.js (app router + pages/api), Express, Fastify, and Hono routes
+// using only Node built-ins, so it runs in any customer repo without an install
+// step.
 //
 // Usage:   node scan-endpoints.mjs [repoDir]
 // Output:  JSON array on stdout: [{ framework, method, routePath, file, line }]
 //   - `file` is relative to repoDir; `routePath` uses :param / :param* for
 //     dynamic + catch-all segments.
+//   - `framework` is one of: next-app, next-pages, express, fastify, hono.
+//
+// Framework labels come from import/require evidence, not variable names:
+// a file's own imports win; otherwise the repo's package.json dependencies
+// decide (when exactly one known framework is present). Registrar-style calls
+// with no framework evidence at all (e.g. `cache.get("key")` on a Map in a
+// repo with no HTTP framework installed) are dropped, not guessed.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -32,7 +40,37 @@ const IGNORE_DIRS = new Set([
 const CODE_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-/** Recursively collect candidate source files (skips ignored dirs + huge files). */
+// import/require evidence per framework, checked against a single file's source.
+const FRAMEWORK_EVIDENCE = [
+  ["hono", /(?:from\s*|require\(\s*)["'](?:hono|hono\/[^"']+|@hono\/[^"']+)["']/],
+  ["express", /(?:from\s*|require\(\s*)["']express["']/],
+  ["fastify", /(?:from\s*|require\(\s*)["']fastify["']/]
+];
+
+/** Frameworks named in the repo's package.json dependencies. */
+function repoFrameworks() {
+  const found = new Set();
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    if (deps.hono) found.add("hono");
+    if (deps.express) found.add("express");
+    if (deps.fastify) found.add("fastify");
+  } catch {
+    // no package.json at root (monorepo subdir, etc.) — file-level evidence only
+  }
+  return found;
+}
+
+function fileFrameworks(content) {
+  const found = new Set();
+  for (const [name, re] of FRAMEWORK_EVIDENCE) {
+    if (re.test(content)) found.add(name);
+  }
+  return found;
+}
+
+/** Recursively collect candidate source files (skips ignored + hidden dirs). */
 function walk(dir, acc = []) {
   let entries;
   try {
@@ -41,12 +79,9 @@ function walk(dir, acc = []) {
     return acc;
   }
   for (const entry of entries) {
-    if (entry.name.startsWith(".") && entry.isDirectory() && !["src"].includes(entry.name)) {
-      if (IGNORE_DIRS.has(entry.name)) continue;
-    }
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (IGNORE_DIRS.has(entry.name)) continue;
+      if (IGNORE_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
       walk(full, acc);
     } else if (entry.isFile() && CODE_EXT.has(path.extname(entry.name))) {
       acc.push(full);
@@ -98,6 +133,13 @@ function pagesApiPath(fileAbs) {
   return "/" + parts.join("/");
 }
 
+/** Hono's app.basePath("/api") prefixes every route registered on that app. */
+function honoBasePath(content) {
+  const m = content.match(/\.basePath\(\s*["'`]([^"'`]+)["'`]\s*\)/);
+  return m ? m[1].replace(/\/$/, "") : "";
+}
+
+const REPO_FRAMEWORKS = repoFrameworks();
 const results = [];
 const seen = new Set();
 
@@ -150,7 +192,7 @@ for (const fileAbs of walk(ROOT)) {
         });
       }
     }
-    continue; // never also Express-scan a route file
+    continue; // never also registrar-scan a route file
   }
 
   // 2) Next.js pages/api (single handler covers all methods)
@@ -162,19 +204,50 @@ for (const fileAbs of walk(ROOT)) {
     continue;
   }
 
-  // 3) Express / Fastify route registrations
-  const expressRe =
+  // 3) Express / Fastify / Hono registrar calls: app.get("/path", ...)
+  // Label from import evidence in this file, else the repo's lone framework
+  // dependency. No evidence -> skip (avoids Map#get / cache.get false hits).
+  const inFile = fileFrameworks(content);
+  let framework = null;
+  if (inFile.size === 1) framework = [...inFile][0];
+  else if (inFile.size === 0 && REPO_FRAMEWORKS.size === 1) framework = [...REPO_FRAMEWORKS][0];
+  else if (inFile.size > 1) framework = null; // ambiguous file — report per-call below
+
+  const basePrefix =
+    framework === "hono" || inFile.has("hono") ? honoBasePath(content) : "";
+
+  const registrarRe =
     /\b(?:app|router|fastify|server|api|route|r)\.(get|post|put|patch|delete|options|head|all)\s*\(\s*(['"`])([^'"`]+)\2/gi;
   let e;
-  while ((e = expressRe.exec(content))) {
+  while ((e = registrarRe.exec(content))) {
+    const fw = framework ?? (inFile.size > 1 ? [...inFile][0] : null);
+    if (!fw) continue;
     const method = e[1].toUpperCase();
     push({
-      framework: "express",
+      framework: fw,
       method: method === "ALL" ? "ANY" : method,
-      routePath: e[3],
+      routePath: (fw === "hono" ? basePrefix : "") + e[3],
       file: relFile,
       line: lineOf(content, e.index)
     });
+  }
+
+  // Hono's app.on("POST", "/path", ...) form
+  if (framework === "hono" || inFile.has("hono")) {
+    const onRe = new RegExp(
+      `\\bon\\(\\s*(['"\`])(${HTTP_METHODS.join("|")})\\1\\s*,\\s*(['"\`])([^'"\`]+)\\3`,
+      "g"
+    );
+    let o;
+    while ((o = onRe.exec(content))) {
+      push({
+        framework: "hono",
+        method: o[2],
+        routePath: basePrefix + o[4],
+        file: relFile,
+        line: lineOf(content, o.index)
+      });
+    }
   }
 }
 

@@ -1,12 +1,13 @@
 ---
 name: xaetha-monetize
-version: 1.0.0
+version: 1.1.0
 description: |
-  Scan this repo's HTTP API endpoints, pick which ones to monetize, and wire them
-  into Xaetha automatically — register each endpoint with the gateway and harden the
-  route so only paid calls (forwarded by Xaetha) succeed. Use when asked to
-  "monetize my API", "set up Xaetha", "add Xaetha to this codebase", "charge for my
-  endpoints", or "put my API behind a paywall".
+  Scan this repo's HTTP API endpoints (Next.js, Express, Fastify, Hono), pick which
+  ones to monetize, and wire them into Xaetha automatically — register each endpoint
+  with the gateway and harden the route so only paid calls (forwarded by Xaetha)
+  succeed. Also handles re-run drift checks, pausing, and full rollback. Use when
+  asked to "monetize my API", "set up Xaetha", "add Xaetha to this codebase",
+  "charge for my endpoints", or "put my API behind a paywall".
 allowed-tools:
   - Bash
   - Read
@@ -32,9 +33,18 @@ gateway: agents pay USDC per request before it reaches your code. This skill
 be reached (and paid) through the gateway.
 
 The skill directory ships:
-- `scripts/scan-endpoints.mjs` — zero-dependency endpoint scanner (Next.js + Express/Fastify)
+- `scripts/scan-endpoints.mjs` — zero-dependency endpoint scanner (Next.js app router
+  + pages/api, Express, Fastify, Hono)
 - `scripts/verify-endpoint.mjs` — live end-to-end verifier (makes a real testnet paid call, checks the guard)
 - `references/guards.md` — the exact gateway-secret guards to inject per framework
+
+**Use when**: the user has an HTTP API in this repo and wants agents to pay per call
+through Xaetha — first-time setup, adding endpoints, re-pricing, pausing, or removing.
+
+**Don't use when**: the API isn't in this repo (nothing to scan or harden — point the
+user at the Xaetha dashboard instead); the user wants payer-side integration (that's
+`@xaetha/client` in the calling agent, not this skill); or the framework is outside
+the supported set and the user declines manual guard adaptation.
 
 ---
 
@@ -59,8 +69,16 @@ node "$SKILL_DIR/scripts/scan-endpoints.mjs" .
 ```
 (`$SKILL_DIR` = this skill's directory.) Parse the JSON array
 (`{ framework, method, routePath, file, line }`) and present a numbered table grouped
-by file. If the array is empty, report that no Next.js/Express/Fastify endpoints were
-found and stop.
+by file. `framework` is one of `next-app`, `next-pages`, `express`, `fastify`, `hono` —
+labels come from import/require and package.json evidence, so registrar-looking calls
+with no framework evidence (`cache.get("key")`) are dropped rather than guessed. If the
+array is empty, report that no supported endpoints were found, name the supported
+frameworks, and stop. Two known limits to mention when relevant: Express routers
+mounted under a prefix (`app.use("/v1", router)`) report the un-prefixed path — confirm
+the mounted prefix with the user; Hono `basePath()` is handled automatically.
+
+**If `xaetha.json` already exists, this is a re-run — do the drift check first (see
+"Re-runs & drift" below) before offering new endpoints.**
 
 ## Step 2 — Select & price (interactive)
 
@@ -111,6 +129,9 @@ matching framework:
   `assertXaethaCaller(request)` early-return at the top of each selected handler.
 - **Express/Fastify**: write the guard middleware/plugin (once), then apply it to each
   selected route.
+- **Hono**: write `src/middleware/xaetha-guard.ts` (once), then add `xaethaGuard` as a
+  per-route middleware. On Cloudflare Workers/Deno, use the `hono/adapter` env variant
+  noted in `guards.md` — `process.env` is empty there.
 
 **Idempotency**: before editing a file, grep it for `assertXaethaCaller` / `xaethaGuard`;
 if already present, skip. Preserve the handler's existing body and formatting exactly —
@@ -214,6 +235,45 @@ future hardening.
 
 ---
 
+## Re-runs & drift check
+
+When `xaetha.json` exists, the manifest is a claim about remote state — verify it
+before adding anything new:
+
+1. `GET $BASE/api/providers/endpoints` with the provider key.
+2. Diff the response against `xaetha.json` per slug and present a drift table:
+   - **missing remote** — in the manifest but not registered (deleted from the
+     dashboard?) → offer to re-register or drop from the manifest.
+   - **price/target/method drift** — dashboard edits win by default; offer to sync
+     the manifest, or push the manifest value via
+     `PATCH /api/providers/endpoints/{id}` if the user says the manifest is right.
+   - **status `PAUSED`** — surface it; the endpoint 402s but won't settle.
+   - **unmanaged remote** — registered but not in the manifest → list it, offer to
+     adopt it into the manifest (never delete it uninvited).
+3. Only then continue to the normal scan for *new* endpoints (skip slugs already
+   managed).
+
+## Rollback / unmonetize
+
+When the user asks to pause, remove, or undo (`"stop charging for X"`,
+`"unmonetize"`, `"remove xaetha"`), per endpoint and **only after confirming which
+ones** (removal is not reversible):
+
+- **Pause (reversible)** — `PATCH $BASE/api/providers/endpoints/{id}` with
+  `{"status": "PAUSED"}`. The gateway keeps answering 402 but nothing settles.
+  Resume with `{"status": "ACTIVE"}`. Leave the guard in place.
+- **Remove (permanent)** — `DELETE $BASE/api/providers/endpoints/{id}` → `204`.
+  This hard-deletes the registration. Then, if the route was hardened, offer to
+  un-harden: remove the `assertXaethaCaller` / `xaethaGuard` line(s) from the
+  handler (grep for them; touch nothing else), and delete the guard file only when
+  no other route still imports it. Warn first: once the guard is gone the route is
+  publicly callable for free.
+- Update `xaetha.json` to match (drop or mark the entry), and remind the user to
+  remove `XAETHA_GATEWAY_SECRET` from the deployed env only if **no** hardened
+  routes remain.
+
+---
+
 ## Guardrails
 - Treat the provider key, gateway secret, and `TEST_PAYER_PRIVATE_KEY` as secrets: never
   echo them in full to the terminal, never commit them, never write them to `xaetha.json`.
@@ -225,3 +285,34 @@ future hardening.
 - **Verify on testnet by default.** The live verify always pays on `base-sepolia` (free).
   Never run the paid path on mainnet (`--mainnet`, real USDC) unless the user explicitly
   asks and confirms — the script itself refuses `--mainnet` without `--yes-mainnet`.
+
+## Approval gates (summary)
+
+Every gate above, in one place — never cross these without an explicit user yes:
+
+1. **Which endpoints + prices** (Step 2) — nothing is registered on scan alone.
+2. **Hardening, per endpoint** (Step 2/5) — changes who can call the route.
+3. **Installing packages** (Step 8) — `@xaetha/client` + `viem` only with consent.
+4. **Removal** (Rollback) — `DELETE` is permanent; un-hardening reopens the route free.
+5. **Mainnet** — never; testnet-only unless the user double-confirms `--yes-mainnet`.
+
+## Output contract
+
+A completed run ends with a summary containing, in order:
+- endpoints registered / updated / skipped (with slugs and prices),
+- files hardened (path + guard name) and env vars added,
+- the verify verdict per canary — `passed` (intent id + txHash), `deferred`
+  (deploy checklist printed), or `failed` (named fix from Step 8's table),
+- the agent-facing `pay()` snippet per endpoint,
+- the secret-rotation reminder.
+A rollback run ends with: endpoints paused/removed, guards removed, manifest state,
+and whether the gateway secret is still required.
+
+## Validation checklist
+
+Before declaring the run complete, confirm:
+- [ ] `xaetha.json` parses, matches remote state, and contains no secret material.
+- [ ] Every hardened file greps for exactly one guard insert (no duplicates).
+- [ ] `.env` (if touched) is gitignored; `.env.example` documents the new vars.
+- [ ] Verify verdict is recorded in `xaetha.json` (`lastVerified`) when it ran.
+- [ ] No secret value was printed anywhere in the transcript.
